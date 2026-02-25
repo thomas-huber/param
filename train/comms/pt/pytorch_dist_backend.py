@@ -333,22 +333,45 @@ class PyTorchDistBackend(backendFunctions):
             logger.warn("all_to_all_single does not support quantization")
             return
 
-        work = dist.all_to_all_single(
-            (
-                collectiveArgs.opTensor
-                if not pair
-                else collectiveArgs.opTensor_pair[pairIdx]
-            ),
-            (
-                collectiveArgs.ipTensor
-                if not pair
-                else collectiveArgs.ipTensor_pair[pairIdx]
-            ),
-            output_split_sizes=collectiveArgs.opTensor_split,
-            input_split_sizes=collectiveArgs.ipTensor_split,
-            group=collectiveArgs.group,
-            async_op=collectiveArgs.asyncOp,
+        output_tensor = (
+            collectiveArgs.opTensor
+            if not pair
+            else collectiveArgs.opTensor_pair[pairIdx]
         )
+        input_tensor = (
+            collectiveArgs.ipTensor
+            if not pair
+            else collectiveArgs.ipTensor_pair[pairIdx]
+        )
+        output_split_sizes = collectiveArgs.opTensor_split
+        input_split_sizes = collectiveArgs.ipTensor_split
+
+        # For equal splits, omit split vectors so c10d can take the equal-split
+        # all_to_all_single path (potentially mapping to native alltoall kernels).
+        equal_output_splits = (
+            len(output_split_sizes) > 0
+            and all(s == output_split_sizes[0] for s in output_split_sizes)
+        )
+        equal_input_splits = (
+            len(input_split_sizes) > 0
+            and all(s == input_split_sizes[0] for s in input_split_sizes)
+        )
+        if equal_output_splits and equal_input_splits:
+            work = dist.all_to_all_single(
+                output_tensor,
+                input_tensor,
+                group=collectiveArgs.group,
+                async_op=collectiveArgs.asyncOp,
+            )
+        else:
+            work = dist.all_to_all_single(
+                output_tensor,
+                input_tensor,
+                output_split_sizes=output_split_sizes,
+                input_split_sizes=input_split_sizes,
+                group=collectiveArgs.group,
+                async_op=collectiveArgs.asyncOp,
+            )
 
         if collectiveArgs.asyncOp:
             collectiveArgs.waitObj.append(work)
